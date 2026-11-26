@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Video effimero</title>
+<style>
+:root{--bg:#f4f4f6;--fg:#16161a;--mut:#6b6b76;--card:#fff;--acc:#e5334b;--ok:#1f7a4d;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f0f12;--fg:#f2f2f5;--mut:#9a9aa6;--card:#1b1b21;--acc:#ff5468;--ok:#4fd08a}}
+:root[data-theme="dark"]{--bg:#0f0f12;--fg:#f2f2f5;--mut:#9a9aa6;--card:#1b1b21;--acc:#ff5468;--ok:#4fd08a}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column;align-items:center;padding:16px;gap:14px;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+h1{font-size:1.15rem;margin:4px 0 0}
+.stage{position:relative;width:100%;max-width:480px;flex:1;max-height:70vh;min-height:260px;background:#000;border-radius:18px;overflow:hidden}
+video{width:100%;height:100%;object-fit:cover;display:block;background:#000}
+#live{transform:scaleX(-1)}
+.hud{position:absolute;top:10px;left:10px;right:10px;display:flex;justify-content:space-between;pointer-events:none}
+.pill{background:rgba(0,0,0,.55);color:#fff;border-radius:999px;padding:4px 12px;font-variant-numeric:tabular-nums;font-size:.9rem}
+.rec{display:none}.recording .rec{display:inline-block;color:#ff5468}
+.bar{height:4px;background:rgba(255,255,255,.25);position:absolute;bottom:0;left:0;right:0}
+.bar i{display:block;height:100%;width:0;background:var(--acc)}
+.row{display:flex;gap:10px;width:100%;max-width:480px}
+button{flex:1;border:0;border-radius:14px;padding:15px 10px;font:inherit;font-weight:600;background:var(--card);color:var(--fg);box-shadow:0 1px 3px rgba(0,0,0,.15)}
+button.main{background:var(--acc);color:#fff}
+button:disabled{opacity:.4}
+.note{font-size:.82rem;color:var(--mut);text-align:center;max-width:480px;margin:0}
+.msg{color:var(--acc);font-size:.9rem;text-align:center;min-height:1.2em;margin:0}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<h1>Video effimero</h1>
+<div class="stage" id="stage">
+  <video id="live" autoplay muted playsinline></video>
+  <video id="play" class="hide" playsinline controls controlsList="nodownload noplaybackrate" disablePictureInPicture disableRemotePlayback></video>
+  <div class="hud"><span class="pill"><span class="rec">● </span><span id="t">0:00 / 5:00</span></span><span class="pill" id="st">Pronto</span></div>
+  <div class="bar"><i id="p"></i></div>
+</div>
+<p class="msg" id="msg"></p>
+<div class="row">
+  <button class="main" id="go">Registra</button>
+  <button id="del" disabled>Elimina ora</button>
+</div>
+<p class="note">Il video resta solo nella memoria temporanea: non può essere salvato e sparisce quando ne registri un altro o chiudi l’app.</p>
+<script>
+(function(){
+  var MAX=300, live=document.getElementById('live'), play=document.getElementById('play'),
+      stage=document.getElementById('stage'), go=document.getElementById('go'), del=document.getElementById('del'),
+      tEl=document.getElementById('t'), pEl=document.getElementById('p'), st=document.getElementById('st'),
+      msg=document.getElementById('msg');
+  var stream=null, rec=null, chunks=[], url=null, timer=null, t0=0, state='idle';
+
+  function fmt(s){s=Math.floor(s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
+  function wipe(){
+    // elimina ogni traccia del video precedente
+    try{play.pause()}catch(e){}
+    play.removeAttribute('src'); try{play.load()}catch(e){}
+    if(url){URL.revokeObjectURL(url); url=null}
+    chunks=[]; play.classList.add('hide'); live.classList.remove('hide');
+    del.disabled=true; tEl.textContent='0:00 / 5:00'; pEl.style.width='0';
+  }
+  function stopStream(){
+    if(stream){stream.getTracks().forEach(function(t){t.stop()}); stream=null}
+    live.srcObject=null;
+  }
+  function pickType(){
+    var c=['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm','video/mp4'];
+    if(!window.MediaRecorder) return null;
+    for(var i=0;i<c.length;i++){ if(MediaRecorder.isTypeSupported(c[i])) return c[i] }
+    return '';
+  }
+  async function start(){
+    msg.textContent=''; wipe();
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||pickType()===null){
+      msg.textContent='Questo browser non supporta la registrazione video.'; return;
+    }
+    try{
+      stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:true});
+    }catch(e){
+      msg.textContent='Fotocamera non disponibile o permesso negato. Se la pagina è in anteprima, aprila direttamente nel browser.';
+      return;
+    }
+    live.srcObject=stream;
+    var type=pickType();
+    try{ rec=type?new MediaRecorder(stream,{mimeType:type}):new MediaRecorder(stream) }
+    catch(e){ msg.textContent='Impossibile avviare la registrazione.'; stopStream(); return }
+    rec.ondataavailable=function(e){ if(e.data&&e.data.size) chunks.push(e.data) };
+    rec.onstop=function(){
+      clearInterval(timer); stopStream(); stage.classList.remove('recording');
+      var blob=new Blob(chunks,{type:rec.mimeType||type||'video/webm'});
+      url=URL.createObjectURL(blob);
+      play.src=url; live.classList.add('hide'); play.classList.remove('hide');
+      st.textContent='Anteprima'; go.textContent='Nuovo video'; del.disabled=false; state='review';
+    };
+    rec.start(1000); t0=Date.now(); state='recording';
+    stage.classList.add('recording'); st.textContent='Registrazione'; go.textContent='Stop';
+    timer=setInterval(function(){
+      var s=(Date.now()-t0)/1000;
+      tEl.textContent=fmt(s)+' / 5:00'; pEl.style.width=Math.min(100,s/MAX*100)+'%';
+      if(s>=MAX) stop();
+    },200);
+  }
+  function stop(){ if(rec&&rec.state!=='inactive') rec.stop() }
+  go.onclick=function(){ if(state==='recording') stop(); else start() };
+  del.onclick=function(){ wipe(); state='idle'; st.textContent='Pronto'; go.textContent='Registra' };
+  // niente menu contestuale/download sul video
+  ['contextmenu','dragstart'].forEach(function(ev){ document.addEventListener(ev,function(e){e.preventDefault()}) });
+  // alla chiusura/uscita dall’app: stop camera e cancellazione
+  function bye(){ if(rec&&rec.state!=='inactive'){rec.onstop=null;try{rec.stop()}catch(e){}} clearInterval(timer); stopStream(); wipe() }
+  window.addEventListener('pagehide',bye);
+  window.addEventListener('beforeunload',bye);
+})();
+</script>
+</body>
+</html>
